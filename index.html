@@ -375,6 +375,30 @@
         gap: 16px
     }
 
+    /* Wrapper that stacks a featured-photo tile with its editable
+       description underneath. The grid template targets .photo-drop-wrap
+       when a description is present, or .photo-drop-slot directly for the
+       empty "Add Photo" placeholder tiles. */
+    .photo-drop-wrap {
+        display: flex;
+        flex-direction: column;
+    }
+    .photo-drop-caption {
+        font-family: 'Merriweather', serif;
+        font-size: 14px;
+        line-height: 1.5;
+        color: #cdd1d8;
+        padding: 10px 6px 4px;
+        text-align: center;
+        min-height: 4px;
+    }
+    /* Hide visitor-side when empty so tiles without a description sit
+       flush. Admins still see a placeholder via the existing
+       [data-edit-id]:empty::before rule. */
+    body:not(.admin-mode) .photo-drop-caption:empty {
+        display: none;
+    }
+
     .photo-drop-slot {
         aspect-ratio: 3/2;
         border: 2px dashed rgba(200, 16, 46, 0.4);
@@ -5816,24 +5840,66 @@
     }
 
     // ── HOME PHOTOS ──
+    // Small helper to safely inject text into an HTML template literal.
+    function escFeaturedHtml(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
     function renderHomeGrid() {
         renderStats();
         const grid = document.getElementById('home-photo-grid');
         const slots = [...homePhotos];
         while (slots.length < 6)
             slots.push(null);
-        grid.innerHTML = slots.slice(0, Math.max(6, homePhotos.length + 1)).map((p, i) => p ?
-        `<div class="photo-drop-slot" onclick="openFeaturedPhoto(${i})" style="cursor:pointer" title="${p.caption || ''}"><img src="${p.src}" alt="${p.caption || ''}" loading="lazy" decoding="async" onload="this.classList.add('loaded')"></div>` :
-        (isAdmin
-        ? `<div class="photo-drop-slot" onclick="openHomePhotoModal()"><div class="slot-icon">📷</div><div class="slot-label">Add Photo</div></div>`
-        : `<div class="photo-drop-slot" style="cursor:default"><div class="slot-icon">📷</div><div class="slot-label">Coming Soon</div></div>`)
-        ).join('');
+        grid.innerHTML = slots.slice(0, Math.max(6, homePhotos.length + 1)).map((p, i) => {
+            if (!p) {
+                return isAdmin
+                    ? `<div class="photo-drop-slot" onclick="openHomePhotoModal()"><div class="slot-icon">📷</div><div class="slot-label">Add Photo</div></div>`
+                    : `<div class="photo-drop-slot" style="cursor:default"><div class="slot-icon">📷</div><div class="slot-label">Coming Soon</div></div>`;
+            }
+            // Description under each tile. Uses the inline-edit text
+            // override system, keyed by the photo src so it persists
+            // even if the featured lineup order changes. Falls back to
+            // the legacy caption field on the homePhotos entry when no
+            // override exists (older tiles had a modal-entered caption).
+            const descKey = 'featured-caption:' + p.src;
+            const descRaw = (textOverrides[descKey] != null)
+                ? textOverrides[descKey]
+                : (p.caption || '');
+            const descHtml = escFeaturedHtml(descRaw);
+            const titleAttr = escFeaturedHtml(p.caption || '');
+            const alt = escFeaturedHtml(p.caption || '');
+            return `<div class="photo-drop-wrap">
+                <div class="photo-drop-slot" onclick="openFeaturedPhoto(${i})" style="cursor:pointer" title="${titleAttr}">
+                    <img src="${p.src}" alt="${alt}" loading="lazy" decoding="async" onload="this.classList.add('loaded')">
+                </div>
+                <div class="photo-drop-caption" data-edit-id="${escFeaturedHtml(descKey)}">${descHtml}</div>
+            </div>`;
+        }).join('');
+        // Wire up inline editing for admin — the caption divs get
+        // contenteditable + auto-save via the standard editable-text
+        // pipeline.
+        if (isAdmin && typeof enableTextEditing === 'function') {
+            grid.querySelectorAll('.photo-drop-caption[data-edit-id]').forEach(el => {
+                if (typeof markEditable === 'function') markEditable(el);
+                // Clicks inside the caption shouldn't propagate to the
+                // parent slot's onclick (which opens the lightbox).
+                el.addEventListener('click', e => e.stopPropagation());
+            });
+        }
     }
 
-    // Click a Featured Pieces tile → jump to the player's gallery.
-    // Uses categoryId + playerName stored on the featured item; if those
-    // aren't present (older entries from before this feature), falls back
-    // to scanning collectionData for any item matching the photo's src.
+    // Click a Featured Pieces tile → open the specific photo's lightbox
+    // directly, right on top of the Home page. We don't switch pages,
+    // so a single history entry (pushed by openLightbox) sits above
+    // Home in the browser stack — meaning the back button (and the
+    // close button, which routes through history.back()) returns
+    // straight to Home. The lightbox's next/prev arrows still let the
+    // viewer browse the rest of that gallery.
     function openFeaturedPhoto(i) {
         const p = homePhotos[i];
         if (!p) return;
@@ -5853,10 +5919,29 @@
             }
         }
         if (!catId || !collectionData[catId]) return;
-        const idx = collectionData[catId].findIndex(g => g.name === playerName);
-        if (idx < 0) return;
-        openPortfolio(catId);
-        openSubGallery(idx);
+        const sgIndex = collectionData[catId].findIndex(g => g.name === playerName);
+        if (sgIndex < 0) return;
+        const sg = collectionData[catId][sgIndex];
+        if (!sg || !Array.isArray(sg.items) || sg.items.length === 0) {
+            // Gallery isn't loaded yet — fall back to the old behavior
+            // so the user isn't stuck.
+            openPortfolio(catId);
+            openSubGallery(sgIndex);
+            return;
+        }
+        // Find the specific photo the user clicked on.
+        const photoIndex = sg.items.findIndex(it =>
+            it && (it.src === p.src || it.largeUrl === p.src || it.thumbUrl === p.src)
+        );
+        // Wire up the gallery context so the lightbox can render items
+        // and the next/prev arrows work as expected. We do NOT switch
+        // pages — the lightbox is a fullscreen overlay so Home stays
+        // underneath, and back / close returns to Home instantly.
+        currentPortfolio = catId;
+        currentSubGalleryIndex = sgIndex;
+        const cat = portfolios.find(pp => pp.id === catId);
+        currentPortfolioName = cat ? cat.name : catId;
+        openLightbox(photoIndex >= 0 ? photoIndex : 0);
     }
 
     function openHomePhotoModal() {
