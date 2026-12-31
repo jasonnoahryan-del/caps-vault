@@ -6012,7 +6012,8 @@
                             thumbUrl: item.thumbUrl || '',
                             largeUrl: item.largeUrl || '',
                             videoUrl: item.videoUrl || '',
-                            posterUrl: item.posterUrl || ''
+                            posterUrl: item.posterUrl || '',
+                            webUri: item.webUri || ''
                         }))
                     };
                 });
@@ -6341,7 +6342,9 @@
                 // still right there.
                 const portfolio = portfolios.find(p => p.id === catId);
                 const alwaysRefresh = !!(portfolio && portfolio.singleGallery);
-                if (sg.items.length === 0 || alwaysRefresh) fetchTasks.push({ sg, albumUrl, playerName, catId });
+                // Older saved copies lack video links, so fetch those again.
+                const missingVideoLink = sg.items.some(it => it.type === 'video' && !it.webUri);
+                if (sg.items.length === 0 || alwaysRefresh || missingVideoLink) fetchTasks.push({ sg, albumUrl, playerName, catId });
             }
 
             // Apply saved gallery order NOW that every gallery is in
